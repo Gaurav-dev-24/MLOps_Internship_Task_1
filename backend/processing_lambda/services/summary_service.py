@@ -14,8 +14,8 @@ The summary format is:
 
 import logging
 
-from processing_lambda.models.invoice import Invoice
-from processing_lambda.utils.logger import get_logger
+from models.invoice import Invoice
+from utils.logger import get_logger
 
 logger: logging.Logger = get_logger(__name__)
 

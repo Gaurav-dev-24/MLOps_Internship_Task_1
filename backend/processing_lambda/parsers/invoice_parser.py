@@ -23,9 +23,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from processing_lambda.exceptions.custom_exceptions import InvoiceParsingException
-from processing_lambda.models.invoice import Invoice, LineItem
-from processing_lambda.utils.logger import get_logger
+from exceptions.custom_exceptions import InvoiceParsingException
+from models.invoice import Invoice, LineItem
+from utils.logger import get_logger
 
 logger: logging.Logger = get_logger(__name__)
 

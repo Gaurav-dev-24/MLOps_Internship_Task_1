@@ -28,27 +28,27 @@ Processing pipeline per SQS record:
 Error handling:
     - Per-record errors are logged at ERROR level and do NOT suppress processing
       of remaining records in the batch.
-    - If all records fail, the function raises to trigger SQS retry / DLQ.
+    - Failed message IDs are returned in batchItemFailures, so SQS retries only
+      those messages and moves them to the DLQ after repeated failures.
     - TextractProcessingException, InvoiceParsingException, DynamoDBException
       are all caught individually so the log message is precise.
 """
 
 import json
 import logging
-import os
 from typing import Any
 
-from processing_lambda.exceptions.custom_exceptions import (
+from exceptions.custom_exceptions import (
     DynamoDBException,
     InvoiceParsingException,
     TextractProcessingException,
 )
-from processing_lambda.models.invoice import Invoice
-from processing_lambda.parsers.invoice_parser import InvoiceParser
-from processing_lambda.services.dynamodb_service import DynamoDBService
-from processing_lambda.services.summary_service import SummaryService
-from processing_lambda.services.textract_service import TextractService
-from processing_lambda.utils.logger import get_logger
+from models.invoice import Invoice
+from parsers.invoice_parser import InvoiceParser
+from services.dynamodb_service import DynamoDBService
+from services.summary_service import SummaryService
+from services.textract_service import TextractService
+from utils.logger import get_logger
 
 logger: logging.Logger = get_logger(__name__)
 
@@ -71,20 +71,15 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """
     Process a batch of SQS records, each containing an S3 event notification.
 
-    AWS Lambda automatically deletes SQS messages on successful handler return.
-    Failed records can be configured to flow to a Dead Letter Queue via the
-    SQS event source mapping's function response type.
+    Lambda deletes the messages that are not listed in batchItemFailures.
+    Listed messages are retried, then moved to the Dead Letter Queue.
 
     Args:
         event:   SQS event dict with a 'Records' list.
         context: Lambda runtime context (used for request_id logging).
 
     Returns:
-        dict reporting the number of successfully processed records.
-
-    Raises:
-        RuntimeError: If every record in the batch fails processing,
-                      to signal Lambda to return messages to SQS for retry.
+        dict with a batchItemFailures list of the message IDs to retry.
     """
     request_id: str = getattr(context, "aws_request_id", "local")
     records: list[dict[str, Any]] = event.get("Records", [])
@@ -97,6 +92,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     success_count: int = 0
     failure_count: int = 0
+    batch_item_failures: list[dict[str, str]] = []
 
     for idx, record in enumerate(records):
         logger.info(
@@ -118,6 +114,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             DynamoDBException,
         ) as exc:
             failure_count += 1
+            batch_item_failures.append(
+                {"itemIdentifier": record.get("messageId", "")}
+            )
             logger.error(
                 "Known processing error for record. request_id=%s "
                 "record_index=%d error_type=%s error=%s",
@@ -128,6 +127,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             )
         except Exception as exc:  # noqa: BLE001
             failure_count += 1
+            batch_item_failures.append(
+                {"itemIdentifier": record.get("messageId", "")}
+            )
             logger.error(
                 "Unexpected error for record. request_id=%s "
                 "record_index=%d error=%s",
@@ -143,17 +145,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         failure_count,
     )
 
-    if failure_count > 0 and success_count == 0:
-        raise RuntimeError(
-            f"All {failure_count} record(s) failed processing. "
-            "Returning batch to SQS for retry."
-        )
-
-    return {
-        "statusCode": 200,
-        "processed": success_count,
-        "failed": failure_count,
-    }
+    # SQS retries only the messages listed here (ReportBatchItemFailures).
+    return {"batchItemFailures": batch_item_failures}
 
 
 # ---------------------------------------------------------------------------
